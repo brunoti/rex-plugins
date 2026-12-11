@@ -1,0 +1,31 @@
+#!/bin/bash
+# Read-only mirror of a Tern pane, in a Rex pane: redraws its live screen about once a second.
+# Nothing typed here reaches Tern. q or Ctrl-C closes the mirror.
+# Usage: tern-omp-watch TERN_BIN PANE_ID
+set -u
+
+tern=$1
+pane=$2
+frame="$(cd "$(dirname "$0")/.." && pwd)/frame.lua"
+
+# shellcheck source=tern-omp/bin/rex-bin.sh
+. "$(dirname "$0")/rex-bin.sh"
+
+restore() { printf '\033[0m\033[?25h\033[?1049l'; }
+trap restore EXIT
+trap 'exit 0' INT TERM HUP
+printf '\033[?1049h\033[?25l\033[H\033[2J'
+
+last=
+while :; do
+	cols=$(tput cols 2>/dev/null || echo 80)
+	rows=$(tput lines 2>/dev/null || echo 24)
+	out=$("$REX_CLI" --autostart=false 'do' "$frame" tern="$tern" pane="$pane" cols="$cols" rows="$rows" 2>&1)
+	if [ "$out" != "$last" ]; then
+		printf '\033[H%s\033[0m\033[J' "$out"
+		last=$out
+	fi
+	if read -rsn1 -t 1 key && [ "$key" = q ]; then
+		exit 0
+	fi
+done

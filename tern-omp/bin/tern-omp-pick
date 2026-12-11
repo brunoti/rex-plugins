@@ -1,0 +1,108 @@
+#!/bin/bash
+# The float picker: lists the omp sessions the action found, asks what to do, and hands the answer back
+# to the action with `rex do`. fzf when installed, else a numbered menu.
+# Usage: tern-omp-pick MODE ITEMS_FILE SESSION_ID BLOCK_ID
+#   MODE: watch | continue | menu
+#   ITEMS_FILE: lines of pane<TAB>live<TAB>title<TAB>subtitle<TAB>resume command (deleted once read)
+set -u
+
+mode=$1
+items_file=$2
+session=$3
+block=$4
+
+items=$(<"$items_file")
+rm -f "$items_file"
+
+# shellcheck source=tern-omp/bin/rex-bin.sh
+. "$(dirname "$0")/rex-bin.sh"
+
+# choose PROMPT LINE... : prints the chosen line's answer. Lines are tab-separated; the first field is
+# the answer, the later fields are shown. The menu itself goes to stderr, since stdout is the answer.
+choose() {
+	local prompt=$1
+	shift
+	if command -v fzf >/dev/null 2>&1; then
+		printf '%s\n' "$@" | fzf --delimiter=$'\t' --with-nth=2.. --prompt="$prompt > " --reverse --no-multi --height=100% | cut -f1
+		return
+	fi
+	local i=1 line n
+	{
+		printf '\033[H\033[2J%s\n\n' "$prompt"
+		for line in "$@"; do
+			printf ' %2d  %s\n' "$i" "$(printf '%s' "$line" | cut -f2- | tr '\t' ' ')"
+			i=$((i + 1))
+		done
+		printf '\nNumber (empty cancels): '
+	} >&2
+	read -r n || return 0
+	if [[ $n =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le $# ]; then
+		printf '%s\n' "${!n}" | cut -f1
+	fi
+}
+
+# hand ACTION KEY=VALUE... : runs the action against the session and block the picker came from.
+hand() {
+	local target=(-s "$session")
+	[ -n "$block" ] && target+=(-b "$block")
+	if ! out=$("$REX_CLI" --autostart=false 'do' "$@" "${target[@]}" 2>&1); then
+		printf '%s\n\nPress a key to close.' "$out"
+		read -rsn1
+	fi
+}
+
+# copy TEXT: onto the clipboard (macOS's own pbcopy: Tern puts a pbcopy on PATH that only works inside
+# Tern), else shown to copy by hand.
+copy() {
+	local pb=/usr/bin/pbcopy
+	[ -x "$pb" ] || pb=$(command -v pbcopy 2>/dev/null || true)
+	if [ -n "$pb" ] && printf '%s' "$1" | "$pb" 2>/dev/null; then
+		return
+	fi
+	printf '%s\n\nPress a key to close.' "$1"
+	read -rsn1
+}
+
+rows=()
+while IFS= read -r line; do
+	[ -n "$line" ] && rows+=("$(printf '%s' "$line" | cut -f1)	$(printf '%s' "$line" | cut -f3)	$(printf '%s' "$line" | cut -f4)")
+done <<<"$items"
+
+case $mode in
+watch) prompt="Watch an omp session from Tern" ;;
+continue) prompt="Continue an omp session from Tern" ;;
+*) prompt="omp sessions in Tern" ;;
+esac
+pane=$(choose "$prompt" "${rows[@]}")
+[ -n "$pane" ] || exit 0
+
+line=$(printf '%s\n' "$items" | awk -F'\t' -v p="$pane" '$1 == p')
+live=$(printf '%s' "$line" | cut -f2)
+resume=$(printf '%s' "$line" | cut -f5)
+
+if [ "$mode" = menu ]; then
+	mode=$(choose "$(printf '%s' "$line" | cut -f3)" \
+		"watch	Watch	read-only mirror beside this pane" \
+		"continue	Continue	omp --resume in a new tab" \
+		"copy	Copy resume command	$resume")
+fi
+
+case $mode in
+watch) hand tern_omp_watch pane="$pane" ;;
+continue)
+	if [ "$live" = 1 ]; then
+		mode=$(choose "omp is still open in Tern" \
+			"fork	Continue here as a fork	omp saves to a new session file; Tern's keeps its own" \
+			"watch	Watch it instead	read-only mirror" \
+			"copy	Copy the resume command	to run after quitting omp in Tern")
+		case $mode in
+		fork) hand tern_omp_continue pane="$pane" fork=true ;;
+		watch) hand tern_omp_watch pane="$pane" ;;
+		copy) copy "$resume" ;;
+		esac
+	else
+		hand tern_omp_continue pane="$pane"
+	fi
+	;;
+copy) copy "$resume" ;;
+esac
